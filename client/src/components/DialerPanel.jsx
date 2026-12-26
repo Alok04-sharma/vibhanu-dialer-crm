@@ -10,6 +10,7 @@ import {
   WifiOff,
   Loader2,
   Smartphone,
+  Volume2,
 } from "lucide-react";
 
 const KEYPAD = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"];
@@ -24,6 +25,8 @@ export default function DialerPanel({
   socketConnected,
   onlineReceivers,
   callState,
+  mediaState,
+  audioBlocked,
   activeCall,
   duration,
   isMuted,
@@ -32,6 +35,7 @@ export default function DialerPanel({
   onStartCall,
   onEndCall,
   onToggleMute,
+  onUnlockAudio,
   onOpenQR,
 }) {
   const [number, setNumber] = useState("");
@@ -123,6 +127,37 @@ export default function DialerPanel({
           <div className="mt-3 text-2xl font-mono font-bold text-[#261c15]">
             {callState === "connected" ? formatDuration(duration) : "--:--"}
           </div>
+
+          {callState === "connected" && (
+            <div className="mt-2">
+              <span
+                className={`inline-block px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
+                  mediaState === "connected"
+                    ? "bg-emerald-50 text-emerald-700"
+                    : mediaState === "failed"
+                    ? "bg-red-50 text-red-700"
+                    : "bg-amber-50 text-amber-700"
+                }`}
+              >
+                {mediaState === "connected"
+                  ? "2-Way Voice Active"
+                  : mediaState === "failed"
+                  ? "Network Blocked Voice (TURN Needed)"
+                  : "Connecting Voice Channel..."}
+              </span>
+            </div>
+          )}
+
+          {audioBlocked && callState === "connected" && (
+            <button
+              type="button"
+              onClick={onUnlockAudio}
+              className="mt-3 px-3.5 py-1.5 rounded-xl bg-amber-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Volume2 className="w-3.5 h-3.5" />
+              Tap to Enable Speaker
+            </button>
+          )}
 
           <div className="mt-6 flex items-center justify-center gap-4">
             <button

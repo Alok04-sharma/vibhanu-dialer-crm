@@ -1,45 +1,49 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { io } from "socket.io-client";
-import toast from "react-hot-toast";
-import api, { API_BASE_URL } from "../api/axios";
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { io } from 'socket.io-client';
+import toast from 'react-hot-toast';
+import api, { API_BASE_URL } from '../api/axios';
 
-const ICE_SERVERS = {
-  iceServers: [
-    { urls: "stun:stun.l.google.com:19302" },
-    { urls: "stun:stun1.l.google.com:19302" },
-  ],
-};
+const FALLBACK_ICE_SERVERS = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+];
 
 const getSupportedMimeType = () => {
-  if (typeof MediaRecorder === "undefined") return "";
+  if (typeof MediaRecorder === 'undefined') return '';
   const candidates = [
-    "audio/webm;codecs=opus",
-    "audio/webm",
-    "audio/ogg;codecs=opus",
-    "audio/mp4",
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/ogg;codecs=opus',
+    'audio/mp4',
   ];
-  return candidates.find((type) => MediaRecorder.isTypeSupported(type)) || "";
+  return candidates.find((type) => MediaRecorder.isTypeSupported(type)) || '';
 };
 
 const getExtensionForMime = (mime) => {
-  if (mime.includes("mp4")) return ".mp4";
-  if (mime.includes("ogg")) return ".ogg";
-  return ".webm";
+  if (mime.includes('mp4')) return '.mp4';
+  if (mime.includes('ogg')) return '.ogg';
+  return '.webm';
 };
 
 export const useWebRTCDialer = ({ token, user, onCallSaved }) => {
   const [socketConnected, setSocketConnected] = useState(false);
   const [onlineReceivers, setOnlineReceivers] = useState([]);
-  const [callState, setCallState] = useState("idle"); // idle | dialing | ringing | connected | saving
-  const [activeCall, setActiveCall] = useState(null); // { phoneNumber, leadName }
+  const [callState, setCallState] = useState('idle'); // idle | dialing | ringing | connected | saving
+  const [mediaState, setMediaState] = useState('idle'); // idle | connecting | connected | failed
+  const [audioBlocked, setAudioBlocked] = useState(false);
+  const [activeCall, setActiveCall] = useState(null);
   const [duration, setDuration] = useState(0);
   const [isMuted, setIsMuted] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
 
   const socketRef = useRef(null);
   const pcRef = useRef(null);
+  const iceServersRef = useRef(FALLBACK_ICE_SERVERS);
+  const hasTurnRef = useRef(false);
   const localStreamRef = useRef(null);
   const remoteAudioRef = useRef(null);
+  const remoteMixedRef = useRef(false);
   const peerSocketIdRef = useRef(null);
   const pendingLocalIceRef = useRef([]);
   const pendingRemoteIceRef = useRef([]);
@@ -48,12 +52,12 @@ export const useWebRTCDialer = ({ token, user, onCallSaved }) => {
   const mixDestRef = useRef(null);
   const mediaRecorderRef = useRef(null);
   const recordedChunksRef = useRef([]);
-  const recordingMimeRef = useRef("audio/webm");
+  const recordingMimeRef = useRef('audio/webm');
 
   const timerRef = useRef(null);
   const durationRef = useRef(0);
   const activeCallRef = useRef(null);
-  const callStateRef = useRef("idle");
+  const callStateRef = useRef('idle');
   const finalizingRef = useRef(false);
   const ringIntervalRef = useRef(null);
   const onCallSavedRef = useRef(onCallSaved);
@@ -61,6 +65,26 @@ export const useWebRTCDialer = ({ token, user, onCallSaved }) => {
   useEffect(() => {
     onCallSavedRef.current = onCallSaved;
   }, [onCallSaved]);
+
+  // Pre-fetch ICE/TURN config so startCall stays inside the user tap gesture
+  useEffect(() => {
+    let active = true;
+    api
+      .get('/calls/ice-servers')
+      .then(({ data }) => {
+        if (!active) return;
+        if (Array.isArray(data?.iceServers) && data.iceServers.length > 0) {
+          iceServersRef.current = data.iceServers;
+          hasTurnRef.current = Boolean(data.hasTurn);
+        }
+      })
+      .catch(() => {
+        iceServersRef.current = FALLBACK_ICE_SERVERS;
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const setSyncedCallState = (nextState) => {
     callStateRef.current = nextState;
@@ -82,7 +106,7 @@ export const useWebRTCDialer = ({ token, user, onCallSaved }) => {
         const ctx = new AudioCtx();
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
-        osc.type = "sine";
+        osc.type = 'sine';
         osc.frequency.value = 440;
         gain.gain.value = 0.04;
         osc.connect(gain);
@@ -111,6 +135,7 @@ export const useWebRTCDialer = ({ token, user, onCallSaved }) => {
     if (pcRef.current) {
       pcRef.current.onicecandidate = null;
       pcRef.current.ontrack = null;
+      pcRef.current.oniceconnectionstatechange = null;
       pcRef.current.onconnectionstatechange = null;
       pcRef.current.close();
       pcRef.current = null;
@@ -122,6 +147,7 @@ export const useWebRTCDialer = ({ token, user, onCallSaved }) => {
     }
 
     if (remoteAudioRef.current) {
+      remoteAudioRef.current.pause();
       remoteAudioRef.current.srcObject = null;
     }
 
@@ -131,23 +157,26 @@ export const useWebRTCDialer = ({ token, user, onCallSaved }) => {
       mixDestRef.current = null;
     }
 
+    remoteMixedRef.current = false;
     peerSocketIdRef.current = null;
     pendingLocalIceRef.current = [];
     pendingRemoteIceRef.current = [];
     setIsMuted(false);
     setIsRecording(false);
+    setMediaState('idle');
+    setAudioBlocked(false);
   }, [stopRingbackTone]);
 
   const stopRecorderAndGetBlob = () => {
     return new Promise((resolve) => {
       const recorder = mediaRecorderRef.current;
-      if (!recorder || recorder.state === "inactive") {
+      if (!recorder || recorder.state === 'inactive') {
         resolve(null);
         return;
       }
 
       recorder.onstop = () => {
-        const mime = recordingMimeRef.current || "audio/webm";
+        const mime = recordingMimeRef.current || 'audio/webm';
         const blob =
           recordedChunksRef.current.length > 0
             ? new Blob(recordedChunksRef.current, { type: mime })
@@ -170,8 +199,12 @@ export const useWebRTCDialer = ({ token, user, onCallSaved }) => {
     if (!mixDestRef.current || mediaRecorderRef.current) return;
 
     try {
+      if (audioCtxRef.current?.state === 'suspended') {
+        audioCtxRef.current.resume().catch(() => {});
+      }
+
       const mimeType = getSupportedMimeType();
-      recordingMimeRef.current = mimeType || "audio/webm";
+      recordingMimeRef.current = mimeType || 'audio/webm';
       recordedChunksRef.current = [];
 
       const recorder = mimeType
@@ -188,13 +221,13 @@ export const useWebRTCDialer = ({ token, user, onCallSaved }) => {
       mediaRecorderRef.current = recorder;
       setIsRecording(true);
     } catch (err) {
-      console.error("Auto-recording start error:", err);
-      toast.error("Could not start auto-recording");
+      console.error('Auto-recording start error:', err);
+      toast.error('Could not start auto-recording');
     }
   };
 
   const finalizeCall = useCallback(
-    async ({ status = "completed", notifyPeer = false } = {}) => {
+    async ({ status = 'completed', notifyPeer = false } = {}) => {
       if (finalizingRef.current) return;
       finalizingRef.current = true;
 
@@ -203,49 +236,46 @@ export const useWebRTCDialer = ({ token, user, onCallSaved }) => {
       const finalDuration = durationRef.current;
 
       if (notifyPeer && socketRef.current && peerId) {
-        socketRef.current.emit("end-call", { toSocketId: peerId });
+        socketRef.current.emit('end-call', { toSocketId: peerId });
       }
 
-      const wasConnected = callStateRef.current === "connected";
+      const wasConnected = callStateRef.current === 'connected';
       const audioBlob = await stopRecorderAndGetBlob();
       cleanupMediaResources();
 
-      if (
-        callMeta &&
-        (wasConnected || status === "rejected" || status === "missed")
-      ) {
-        setSyncedCallState("saving");
+      if (callMeta && (wasConnected || status === 'rejected' || status === 'missed')) {
+        setSyncedCallState('saving');
         try {
           const formData = new FormData();
-          formData.append("phoneNumber", callMeta.phoneNumber);
-          formData.append("leadName", callMeta.leadName || "Direct Dial");
-          formData.append("duration", String(finalDuration));
-          formData.append("status", status);
-          formData.append("direction", "outbound");
+          formData.append('phoneNumber', callMeta.phoneNumber);
+          formData.append('leadName', callMeta.leadName || 'Direct Dial');
+          formData.append('duration', String(finalDuration));
+          formData.append('status', status);
+          formData.append('direction', 'outbound');
 
           if (audioBlob && audioBlob.size > 0) {
             const ext = getExtensionForMime(recordingMimeRef.current);
             formData.append(
-              "recording",
+              'recording',
               audioBlob,
               `call-${callMeta.phoneNumber}-${Date.now()}${ext}`
             );
           }
 
-          const { data } = await api.post("/calls", formData, {
-            headers: { "Content-Type": "multipart/form-data" },
+          const { data } = await api.post('/calls', formData, {
+            headers: { 'Content-Type': 'multipart/form-data' },
           });
 
           if (onCallSavedRef.current) {
             onCallSavedRef.current(data);
           }
 
-          if (status === "completed") {
-            toast.success("Call recording saved automatically in CRM");
+          if (status === 'completed') {
+            toast.success('Call recording saved automatically in CRM');
           }
         } catch (error) {
           toast.error(
-            error.response?.data?.message || "Failed to save call recording"
+            error.response?.data?.message || 'Failed to save call recording'
           );
         }
       }
@@ -254,7 +284,7 @@ export const useWebRTCDialer = ({ token, user, onCallSaved }) => {
       durationRef.current = 0;
       setActiveCall(null);
       setDuration(0);
-      setSyncedCallState("idle");
+      setSyncedCallState('idle');
       finalizingRef.current = false;
     },
     [cleanupMediaResources]
@@ -264,51 +294,48 @@ export const useWebRTCDialer = ({ token, user, onCallSaved }) => {
     if (!token) return;
 
     const socket = io(API_BASE_URL, {
-      auth: { token, role: "agent" },
-      transports: ["websocket", "polling"],
+      auth: { token, role: 'agent' },
+      transports: ['websocket', 'polling'],
     });
 
     socketRef.current = socket;
 
-    socket.on("connect", () => setSocketConnected(true));
-    socket.on("disconnect", () => setSocketConnected(false));
+    socket.on('connect', () => setSocketConnected(true));
+    socket.on('disconnect', () => setSocketConnected(false));
 
-    socket.on("online-receivers", (list) => {
+    socket.on('online-receivers', (list) => {
       setOnlineReceivers(Array.isArray(list) ? list : []);
     });
 
-    socket.on("call-unavailable", ({ message }) => {
-      toast.error(message || "Receiver is offline");
+    socket.on('call-unavailable', ({ message }) => {
+      toast.error(message || 'Receiver is offline');
       cleanupMediaResources();
       activeCallRef.current = null;
       setActiveCall(null);
-      setSyncedCallState("idle");
+      setSyncedCallState('idle');
     });
 
-    socket.on("call-ringing", ({ toSocketId, receiverName }) => {
+    socket.on('call-ringing', ({ toSocketId, receiverName }) => {
       peerSocketIdRef.current = toSocketId;
-      setSyncedCallState("ringing");
+      setSyncedCallState('ringing');
       startRingbackTone();
 
       if (
         activeCallRef.current &&
-        activeCallRef.current.leadName === "Direct Dial" &&
+        activeCallRef.current.leadName === 'Direct Dial' &&
         receiverName
       ) {
-        activeCallRef.current = {
-          ...activeCallRef.current,
-          leadName: receiverName,
-        };
+        activeCallRef.current = { ...activeCallRef.current, leadName: receiverName };
         setActiveCall(activeCallRef.current);
       }
 
       while (pendingLocalIceRef.current.length > 0) {
         const candidate = pendingLocalIceRef.current.shift();
-        socket.emit("ice-candidate", { toSocketId, candidate });
+        socket.emit('ice-candidate', { toSocketId, candidate });
       }
     });
 
-    socket.on("call-answered", async ({ answer }) => {
+    socket.on('call-answered', async ({ answer }) => {
       stopRingbackTone();
       const pc = pcRef.current;
       if (!pc) return;
@@ -320,7 +347,8 @@ export const useWebRTCDialer = ({ token, user, onCallSaved }) => {
           await pc.addIceCandidate(new RTCIceCandidate(candidate));
         }
 
-        setSyncedCallState("connected");
+        setSyncedCallState('connected');
+        setMediaState((prev) => (prev === 'connected' ? 'connected' : 'connecting'));
         durationRef.current = 0;
         setDuration(0);
         timerRef.current = setInterval(() => {
@@ -329,19 +357,19 @@ export const useWebRTCDialer = ({ token, user, onCallSaved }) => {
         }, 1000);
 
         startAutoRecording();
-        toast.success("Call connected — Auto Recording started");
+        toast.success('Call connected — Auto Recording started');
       } catch (err) {
-        console.error("Answer handling error:", err);
-        finalizeCall({ status: "failed", notifyPeer: true });
+        console.error('Answer handling error:', err);
+        finalizeCall({ status: 'failed', notifyPeer: true });
       }
     });
 
-    socket.on("call-rejected", ({ reason }) => {
-      toast.error(reason || "Call declined");
-      finalizeCall({ status: "rejected", notifyPeer: false });
+    socket.on('call-rejected', ({ reason }) => {
+      toast.error(reason || 'Call declined');
+      finalizeCall({ status: 'rejected', notifyPeer: false });
     });
 
-    socket.on("ice-candidate", async ({ candidate }) => {
+    socket.on('ice-candidate', async ({ candidate }) => {
       const pc = pcRef.current;
       if (!pc || !candidate) return;
 
@@ -356,11 +384,11 @@ export const useWebRTCDialer = ({ token, user, onCallSaved }) => {
       }
     });
 
-    socket.on("call-ended", () => {
-      if (callStateRef.current !== "idle") {
-        toast("Customer ended the call");
+    socket.on('call-ended', () => {
+      if (callStateRef.current !== 'idle') {
+        toast('Customer ended the call');
         finalizeCall({
-          status: callStateRef.current === "connected" ? "completed" : "missed",
+          status: callStateRef.current === 'connected' ? 'completed' : 'missed',
           notifyPeer: false,
         });
       }
@@ -371,38 +399,55 @@ export const useWebRTCDialer = ({ token, user, onCallSaved }) => {
       socket.disconnect();
       socketRef.current = null;
     };
-  }, [
-    token,
-    cleanupMediaResources,
-    finalizeCall,
-    startRingbackTone,
-    stopRingbackTone,
-  ]);
+  }, [token, cleanupMediaResources, finalizeCall, startRingbackTone, stopRingbackTone]);
 
-  const startCall = async (phoneNumber, leadName = "Direct Dial") => {
-    const cleanPhone = String(phoneNumber || "")
-      .replace(/\D/g, "")
-      .slice(-10);
+  const unlockSpeakerAudio = () => {
+    if (audioCtxRef.current?.state === 'suspended') {
+      audioCtxRef.current.resume().catch(() => {});
+    }
+    if (remoteAudioRef.current) {
+      remoteAudioRef.current.muted = false;
+      remoteAudioRef.current.volume = 1;
+      remoteAudioRef.current
+        .play()
+        .then(() => setAudioBlocked(false))
+        .catch(() => setAudioBlocked(true));
+    }
+  };
+
+  const startCall = async (phoneNumber, leadName = 'Direct Dial') => {
+    const cleanPhone = String(phoneNumber || '').replace(/\D/g, '').slice(-10);
     if (cleanPhone.length < 6) {
-      toast.error("Enter a valid phone number");
+      toast.error('Enter a valid phone number');
       return;
     }
 
     if (!socketRef.current || !socketConnected) {
-      toast.error("Dialer is reconnecting. Please wait...");
+      toast.error('Dialer is reconnecting. Please wait...');
       return;
     }
 
-    if (callStateRef.current !== "idle") {
-      toast.error("Finish the current call first");
+    if (callStateRef.current !== 'idle') {
+      toast.error('Finish the current call first');
       return;
     }
 
     try {
       finalizingRef.current = false;
-      setSyncedCallState("dialing");
+      remoteMixedRef.current = false;
+      setAudioBlocked(false);
+      setMediaState('connecting');
+      setSyncedCallState('dialing');
       activeCallRef.current = { phoneNumber: cleanPhone, leadName };
       setActiveCall(activeCallRef.current);
+
+      // Unlock AudioContext immediately inside user tap gesture (critical for mobile)
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      const audioCtx = new AudioCtx();
+      audioCtx.resume().catch(() => {});
+      const mixDest = audioCtx.createMediaStreamDestination();
+      audioCtxRef.current = audioCtx;
+      mixDestRef.current = mixDest;
 
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -414,19 +459,16 @@ export const useWebRTCDialer = ({ token, user, onCallSaved }) => {
       });
       localStreamRef.current = stream;
 
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      const audioCtx = new AudioCtx();
-      if (audioCtx.state === "suspended") {
+      if (audioCtx.state === 'suspended') {
         await audioCtx.resume();
       }
-      const mixDest = audioCtx.createMediaStreamDestination();
       const localSource = audioCtx.createMediaStreamSource(stream);
       localSource.connect(mixDest);
 
-      audioCtxRef.current = audioCtx;
-      mixDestRef.current = mixDest;
-
-      const pc = new RTCPeerConnection(ICE_SERVERS);
+      const pc = new RTCPeerConnection({
+        iceServers: iceServersRef.current,
+        iceCandidatePoolSize: 4,
+      });
       pcRef.current = pc;
 
       stream.getTracks().forEach((track) => pc.addTrack(track, stream));
@@ -434,7 +476,7 @@ export const useWebRTCDialer = ({ token, user, onCallSaved }) => {
       pc.onicecandidate = (event) => {
         if (!event.candidate) return;
         if (peerSocketIdRef.current) {
-          socketRef.current?.emit("ice-candidate", {
+          socketRef.current?.emit('ice-candidate', {
             toSocketId: peerSocketIdRef.current,
             candidate: event.candidate,
           });
@@ -443,54 +485,82 @@ export const useWebRTCDialer = ({ token, user, onCallSaved }) => {
         }
       };
 
+      pc.oniceconnectionstatechange = () => {
+        const state = pc.iceConnectionState;
+        if (state === 'connected' || state === 'completed') {
+          setMediaState('connected');
+        } else if (state === 'failed') {
+          setMediaState('failed');
+          toast.error(
+            hasTurnRef.current
+              ? 'Network blocked voice connection. Try switching Wi-Fi/Hotspot.'
+              : 'Mobile network blocked voice. Add Metered TURN keys in Render env.'
+          );
+        } else if (state === 'disconnected') {
+          setMediaState('connecting');
+        }
+      };
+
       pc.ontrack = (event) => {
-        const [remoteStream] = event.streams;
-        if (!remoteStream) return;
+        const remoteStream =
+          event.streams && event.streams[0]
+            ? event.streams[0]
+            : new MediaStream([event.track]);
 
         if (remoteAudioRef.current) {
           remoteAudioRef.current.srcObject = remoteStream;
-          remoteAudioRef.current.play().catch(() => {});
+          remoteAudioRef.current.muted = false;
+          remoteAudioRef.current.volume = 1;
+          remoteAudioRef.current
+            .play()
+            .then(() => setAudioBlocked(false))
+            .catch(() => setAudioBlocked(true));
         }
 
-        if (audioCtxRef.current && mixDestRef.current) {
+        if (audioCtxRef.current && mixDestRef.current && !remoteMixedRef.current) {
           try {
-            const remoteSource =
-              audioCtxRef.current.createMediaStreamSource(remoteStream);
+            if (audioCtxRef.current.state === 'suspended') {
+              audioCtxRef.current.resume().catch(() => {});
+            }
+            const remoteSource = audioCtxRef.current.createMediaStreamSource(remoteStream);
             remoteSource.connect(mixDestRef.current);
+            remoteMixedRef.current = true;
           } catch (err) {
-            console.error("Remote audio mixing error:", err);
+            console.error('Remote audio mixing error:', err);
           }
         }
       };
 
-      const offer = await pc.createOffer();
+      const offer = await pc.createOffer({
+        offerToReceiveAudio: true,
+        offerToReceiveVideo: false,
+      });
       await pc.setLocalDescription(offer);
 
-      socketRef.current.emit("call-user", {
+      socketRef.current.emit('call-user', {
         toPhone: cleanPhone,
         offer,
-        callerName: user?.name || "CRM Agent",
-        agentCode: user?.agentCode || "",
+        callerName: user?.name || 'CRM Agent',
+        agentCode: user?.agentCode || '',
       });
     } catch (error) {
-      console.error("Start call failed:", error);
+      console.error('Start call failed:', error);
       toast.error(
-        error.name === "NotAllowedError"
-          ? "Microphone permission denied"
-          : "Could not start call"
+        error.name === 'NotAllowedError'
+          ? 'Microphone permission denied'
+          : 'Could not start call'
       );
       cleanupMediaResources();
       activeCallRef.current = null;
       setActiveCall(null);
-      setSyncedCallState("idle");
+      setSyncedCallState('idle');
     }
   };
 
   const endCall = () => {
-    if (callStateRef.current === "idle" || callStateRef.current === "saving")
-      return;
+    if (callStateRef.current === 'idle' || callStateRef.current === 'saving') return;
     finalizeCall({
-      status: callStateRef.current === "connected" ? "completed" : "missed",
+      status: callStateRef.current === 'connected' ? 'completed' : 'missed',
       notifyPeer: true,
     });
   };
@@ -508,6 +578,8 @@ export const useWebRTCDialer = ({ token, user, onCallSaved }) => {
     socketConnected,
     onlineReceivers,
     callState,
+    mediaState,
+    audioBlocked,
     activeCall,
     duration,
     isMuted,
@@ -516,5 +588,6 @@ export const useWebRTCDialer = ({ token, user, onCallSaved }) => {
     startCall,
     endCall,
     toggleMute,
+    unlockSpeakerAudio,
   };
 };

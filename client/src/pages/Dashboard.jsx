@@ -24,7 +24,7 @@ const LEAD_STATUSES = ['New', 'Contacted', 'Interested', 'Follow-Up', 'Closed'];
 export default function Dashboard() {
   const { user, telephony, token, logout } = useAuth();
 
-  const [activeTab, setActiveTab] = useState('leads'); // leads | history
+  const [activeTab, setActiveTab] = useState('leads');
   const [leads, setLeads] = useState([]);
   const [callLogs, setCallLogs] = useState([]);
   const [loadingData, setLoadingData] = useState(true);
@@ -379,6 +379,8 @@ export default function Dashboard() {
               socketConnected={dialer.socketConnected}
               onlineReceivers={dialer.onlineReceivers}
               callState={dialer.callState}
+              mediaState={dialer.mediaState}
+              audioBlocked={dialer.audioBlocked}
               activeCall={dialer.activeCall}
               duration={dialer.duration}
               isMuted={dialer.isMuted}
@@ -387,6 +389,7 @@ export default function Dashboard() {
               onStartCall={dialer.startCall}
               onEndCall={dialer.endCall}
               onToggleMute={dialer.toggleMute}
+              onUnlockAudio={dialer.unlockSpeakerAudio}
               onOpenQR={() => setQrOpen(true)}
             />
           </div>

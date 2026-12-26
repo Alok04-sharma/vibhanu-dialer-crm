@@ -9,16 +9,16 @@ import {
   Wifi,
   WifiOff,
   LogOut,
+  Volume2,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { API_BASE_URL } from '../api/axios';
+import api, { API_BASE_URL } from '../api/axios';
 
-const ICE_SERVERS = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-  ],
-};
+const FALLBACK_ICE_SERVERS = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+];
 
 const formatDuration = (sec = 0) => {
   const m = String(Math.floor(sec / 60)).padStart(2, '0');
@@ -32,18 +32,40 @@ export default function CustomerReceiver() {
   const [socketConnected, setSocketConnected] = useState(false);
   const [registered, setRegistered] = useState(null);
   const [status, setStatus] = useState('idle'); // idle | ringing | connected
+  const [mediaState, setMediaState] = useState('idle'); // idle | connecting | connected | failed
+  const [audioBlocked, setAudioBlocked] = useState(false);
   const [incoming, setIncoming] = useState(null);
   const [duration, setDuration] = useState(0);
   const [isMuted, setIsMuted] = useState(false);
 
   const socketRef = useRef(null);
   const pcRef = useRef(null);
+  const iceServersRef = useRef(FALLBACK_ICE_SERVERS);
   const localStreamRef = useRef(null);
   const remoteAudioRef = useRef(null);
   const callerSocketIdRef = useRef(null);
   const pendingRemoteIceRef = useRef([]);
   const timerRef = useRef(null);
   const ringIntervalRef = useRef(null);
+
+  // Pre-fetch ICE/TURN servers on mount
+  useEffect(() => {
+    let active = true;
+    api
+      .get('/calls/ice-servers')
+      .then(({ data }) => {
+        if (!active) return;
+        if (Array.isArray(data?.iceServers) && data.iceServers.length > 0) {
+          iceServersRef.current = data.iceServers;
+        }
+      })
+      .catch(() => {
+        iceServersRef.current = FALLBACK_ICE_SERVERS;
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const stopRingtone = useCallback(() => {
     if (ringIntervalRef.current) {
@@ -90,6 +112,7 @@ export default function CustomerReceiver() {
     if (pcRef.current) {
       pcRef.current.onicecandidate = null;
       pcRef.current.ontrack = null;
+      pcRef.current.oniceconnectionstatechange = null;
       pcRef.current.close();
       pcRef.current = null;
     }
@@ -100,6 +123,7 @@ export default function CustomerReceiver() {
     }
 
     if (remoteAudioRef.current) {
+      remoteAudioRef.current.pause();
       remoteAudioRef.current.srcObject = null;
     }
 
@@ -108,6 +132,8 @@ export default function CustomerReceiver() {
     setIncoming(null);
     setDuration(0);
     setIsMuted(false);
+    setMediaState('idle');
+    setAudioBlocked(false);
     setStatus('idle');
   }, [stopRingtone]);
 
@@ -189,9 +215,22 @@ export default function CustomerReceiver() {
     setRegistered(null);
   };
 
+  const unlockSpeakerAudio = () => {
+    if (remoteAudioRef.current) {
+      remoteAudioRef.current.muted = false;
+      remoteAudioRef.current.volume = 1;
+      remoteAudioRef.current
+        .play()
+        .then(() => setAudioBlocked(false))
+        .catch(() => setAudioBlocked(true));
+    }
+  };
+
   const handleAcceptCall = async () => {
     if (!incoming) return;
     stopRingtone();
+    setMediaState('connecting');
+    setAudioBlocked(false);
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -204,7 +243,10 @@ export default function CustomerReceiver() {
       });
       localStreamRef.current = stream;
 
-      const pc = new RTCPeerConnection(ICE_SERVERS);
+      const pc = new RTCPeerConnection({
+        iceServers: iceServersRef.current,
+        iceCandidatePoolSize: 4,
+      });
       pcRef.current = pc;
 
       stream.getTracks().forEach((track) => pc.addTrack(track, stream));
@@ -218,11 +260,32 @@ export default function CustomerReceiver() {
         }
       };
 
+      pc.oniceconnectionstatechange = () => {
+        const state = pc.iceConnectionState;
+        if (state === 'connected' || state === 'completed') {
+          setMediaState('connected');
+        } else if (state === 'failed') {
+          setMediaState('failed');
+          toast.error('Voice blocked by mobile network (TURN server needed)');
+        } else if (state === 'disconnected') {
+          setMediaState('connecting');
+        }
+      };
+
       pc.ontrack = (event) => {
-        const [remoteStream] = event.streams;
-        if (remoteStream && remoteAudioRef.current) {
+        const remoteStream =
+          event.streams && event.streams[0]
+            ? event.streams[0]
+            : new MediaStream([event.track]);
+
+        if (remoteAudioRef.current) {
           remoteAudioRef.current.srcObject = remoteStream;
-          remoteAudioRef.current.play().catch(() => {});
+          remoteAudioRef.current.muted = false;
+          remoteAudioRef.current.volume = 1;
+          remoteAudioRef.current
+            .play()
+            .then(() => setAudioBlocked(false))
+            .catch(() => setAudioBlocked(true));
         }
       };
 
@@ -302,7 +365,8 @@ export default function CustomerReceiver() {
             </span>
           ) : (
             <span className="inline-flex items-center gap-1 text-[#9a7b66]">
-              <WifiOff className="w-3 h-3" /> {socketConnected ? 'Not Active' : 'Connecting...'}
+              <WifiOff className="w-3 h-3" />{' '}
+              {socketConnected ? 'Not Active' : 'Connecting...'}
             </span>
           )}
         </div>
@@ -343,10 +407,31 @@ export default function CustomerReceiver() {
         ) : status === 'connected' ? (
           /* 2. Active Call Screen */
           <div className="py-8 text-center">
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/15 text-emerald-400 text-xs font-semibold mb-4">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-              Live Call Connected
+            <div
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold mb-4 ${
+                mediaState === 'connected'
+                  ? 'bg-emerald-500/15 text-emerald-400'
+                  : mediaState === 'failed'
+                  ? 'bg-red-500/15 text-red-400'
+                  : 'bg-amber-500/15 text-amber-300'
+              }`}
+            >
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  mediaState === 'connected'
+                    ? 'bg-emerald-400 animate-pulse'
+                    : mediaState === 'failed'
+                    ? 'bg-red-400'
+                    : 'bg-amber-300 animate-pulse'
+                }`}
+              />
+              {mediaState === 'connected'
+                ? 'Live Voice Connected'
+                : mediaState === 'failed'
+                ? 'Network Blocked Audio'
+                : 'Connecting Audio...'}
             </div>
+
             <h2 className="text-xl font-bold">{incoming?.callerName || 'CRM Agent'}</h2>
             <p className="text-3xl font-mono font-bold text-[#f0763d] mt-3">
               {formatDuration(duration)}
@@ -354,6 +439,17 @@ export default function CustomerReceiver() {
             <p className="text-xs text-[#c7b4a4] mt-2">
               Audio is being recorded automatically in CRM
             </p>
+
+            {audioBlocked && (
+              <button
+                type="button"
+                onClick={unlockSpeakerAudio}
+                className="mt-4 px-4 py-2 rounded-xl bg-amber-500 text-[#1f1712] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Volume2 className="w-4 h-4" />
+                Tap to Enable Speaker Audio
+              </button>
+            )}
 
             <div className="mt-10 flex items-center justify-center gap-6">
               <button
@@ -378,9 +474,9 @@ export default function CustomerReceiver() {
             </div>
           </div>
         ) : registered ? (
-          /* 3. Online Standby Screen (Form Hidden — Crystal Clear Ready State) */
+          /* 3. Online Standby Screen */
           <div className="py-6 text-center">
-            <div className="w-16 h-16 mx-auto rounded-full bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center mb-4">
+            <div className="w-16 h-16 mx-auto rounded-full bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center mb-4 relative">
               <span className="w-3.5 h-3.5 rounded-full bg-emerald-400 animate-ping absolute" />
               <Phone className="w-6 h-6 text-emerald-400 relative" />
             </div>
@@ -395,7 +491,9 @@ export default function CustomerReceiver() {
 
             <div className="mt-6 p-3.5 rounded-2xl bg-[#1f1712] border border-[#423328] text-xs text-[#c7b4a4] leading-relaxed">
               Keep this screen open. Dial{' '}
-              <span className="font-mono font-semibold text-white">{registered.phone}</span>{' '}
+              <span className="font-mono font-semibold text-white">
+                {registered.phone}
+              </span>{' '}
               from the CRM dashboard to ring this phone live.
             </div>
 
