@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+
+# Environment variables
+.env
+.env.local
+server/.env
+client/.env
+
+# Build outputs
+client/dist/
+
+# Recorded local audio files
+server/uploads/*
+!server/uploads/.gitkeep
+
+# macOS & Logs
+.DS_Store
+*.log
