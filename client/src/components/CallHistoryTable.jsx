@@ -10,6 +10,10 @@ import {
   CheckCircle2,
   AlertCircle,
   Volume2,
+  ChevronDown,
+  ChevronUp,
+  FileText,
+  ListChecks,
 } from 'lucide-react';
 import { API_BASE_URL } from '../api/axios';
 
@@ -25,6 +29,12 @@ const sentimentStyles = {
   Positive: 'bg-emerald-50 text-emerald-700 border-emerald-200',
   Neutral: 'bg-amber-50 text-amber-700 border-amber-200',
   Negative: 'bg-red-50 text-red-700 border-red-200',
+};
+
+const qualityStyles = {
+  Clear: 'bg-white text-[#5c4333] border-[#e5d8c8]',
+  'Partial / Noisy': 'bg-amber-50 text-amber-800 border-amber-200',
+  'Mostly Silent / Too Short': 'bg-red-50 text-red-700 border-red-200',
 };
 
 function SyncAudioPlayer({ src, fallbackDuration }) {
@@ -123,6 +133,67 @@ function SyncAudioPlayer({ src, fallbackDuration }) {
   );
 }
 
+function TranscriptAccordion({ transcript }) {
+  const [open, setOpen] = useState(false);
+
+  if (!transcript || !transcript.trim()) return null;
+
+  const lines = transcript
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  return (
+    <div className="mt-2.5 pt-2.5 border-t border-[#f2dfd2]">
+      <button
+        type="button"
+        onClick={() => setOpen((prev) => !prev)}
+        className="w-full flex items-center justify-between text-xs font-semibold text-[#5c4333] hover:text-[#d95d24] transition cursor-pointer"
+      >
+        <span className="inline-flex items-center gap-1.5">
+          <FileText className="w-3.5 h-3.5 text-[#d95d24]" />
+          {open ? 'Hide Call Transcript' : 'View Call Transcript'}
+        </span>
+        {open ? (
+          <ChevronUp className="w-3.5 h-3.5" />
+        ) : (
+          <ChevronDown className="w-3.5 h-3.5" />
+        )}
+      </button>
+
+      {open && (
+        <div className="mt-2 p-3 rounded-lg bg-white border border-[#f0e0d4] space-y-1.5 max-h-56 overflow-y-auto">
+          {lines.map((line, idx) => {
+            const colonIndex = line.indexOf(':');
+            if (colonIndex > 0 && colonIndex < 20) {
+              const speaker = line.slice(0, colonIndex).trim();
+              const text = line.slice(colonIndex + 1).trim();
+              const isAgent = speaker.toLowerCase().includes('agent');
+              return (
+                <p key={idx} className="text-xs leading-relaxed text-[#261c15]">
+                  <span
+                    className={`font-bold mr-1 ${
+                      isAgent ? 'text-[#d95d24]' : 'text-[#261c15]'
+                    }`}
+                  >
+                    {speaker}:
+                  </span>
+                  {text}
+                </p>
+              );
+            }
+            return (
+              <p key={idx} className="text-xs leading-relaxed text-[#261c15]">
+                {line}
+              </p>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function CallHistoryTable({
   logs,
   loading,
@@ -157,6 +228,9 @@ export default function CallHistoryTable({
       {logs.map((log) => {
         const hasRecording = Boolean(log.recordingUrl);
         const hasAI = Boolean(log.aiSummary?.summary);
+        const keyPoints = Array.isArray(log.aiSummary?.keyPoints)
+          ? log.aiSummary.keyPoints.filter(Boolean)
+          : [];
         const isGenerating = aiLoadingId === log._id;
         const audioSrc = hasRecording ? `${API_BASE_URL}${log.recordingUrl}` : '';
 
@@ -187,7 +261,10 @@ export default function CallHistoryTable({
                   <span className="inline-flex items-center gap-1">
                     <Clock className="w-3 h-3" /> {formatTime(log.duration)}
                   </span>
-                  <span>Agent: {log.agent?.name || 'CRM Agent'}</span>
+                  <span>
+                    Agent: {log.agent?.name || 'CRM Agent'}
+                    {log.agent?.agentCode ? ` (${log.agent.agentCode})` : ''}
+                  </span>
                   <span>
                     {new Date(log.createdAt).toLocaleString('en-IN', {
                       day: '2-digit',
@@ -246,27 +323,67 @@ export default function CallHistoryTable({
             {/* AI Summary Card */}
             {hasAI && (
               <div className="mt-3 p-3.5 rounded-xl bg-[#fff8f3] border border-[#f2d6c4]">
-                <div className="flex items-center justify-between gap-2 mb-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                   <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-[#d95d24]">
                     <Sparkles className="w-3.5 h-3.5" /> Gemini AI Call Analysis
                   </span>
-                  {log.aiSummary.sentiment && (
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
-                        sentimentStyles[log.aiSummary.sentiment] || sentimentStyles.Neutral
-                      }`}
-                    >
-                      Sentiment: {log.aiSummary.sentiment}
-                    </span>
-                  )}
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {log.aiSummary.customerIntent && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold border bg-white text-[#261c15] border-[#e5d8c8]">
+                        Intent: {log.aiSummary.customerIntent}
+                      </span>
+                    )}
+                    {log.aiSummary.audioQuality && (
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                          qualityStyles[log.aiSummary.audioQuality] || qualityStyles.Clear
+                        }`}
+                      >
+                        Audio: {log.aiSummary.audioQuality}
+                      </span>
+                    )}
+                    {log.aiSummary.sentiment && (
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                          sentimentStyles[log.aiSummary.sentiment] || sentimentStyles.Neutral
+                        }`}
+                      >
+                        Sentiment: {log.aiSummary.sentiment}
+                      </span>
+                    )}
+                  </div>
                 </div>
 
+                {/* Detailed Call Explanation */}
                 <p className="text-xs text-[#261c15] leading-relaxed">
                   {log.aiSummary.summary}
                 </p>
 
+                {log.aiSummary.sentimentReason && (
+                  <p className="text-[11px] text-[#7c5c46] italic mt-1">
+                    {log.aiSummary.sentimentReason}
+                  </p>
+                )}
+
+                {/* Key Discussion Points */}
+                {keyPoints.length > 0 && (
+                  <div className="mt-2.5 pt-2.5 border-t border-[#f2dfd2]">
+                    <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#5c4333] mb-1.5">
+                      <ListChecks className="w-3.5 h-3.5 text-[#d95d24]" />
+                      Key Points Discussed
+                    </div>
+                    <ul className="space-y-1 pl-4 list-disc text-xs text-[#261c15] leading-relaxed">
+                      {keyPoints.map((point, idx) => (
+                        <li key={idx}>{point}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {/* Action Item */}
                 {log.aiSummary.actionItem && (
-                  <div className="mt-2 pt-2 border-t border-[#f2dfd2] flex items-start gap-1.5 text-xs text-[#5c4333]">
+                  <div className="mt-2.5 pt-2.5 border-t border-[#f2dfd2] flex items-start gap-1.5 text-xs text-[#5c4333]">
                     <CheckCircle2 className="w-3.5 h-3.5 text-[#d95d24] shrink-0 mt-0.5" />
                     <span>
                       <strong className="text-[#261c15]">Next Action:</strong>{' '}
@@ -274,6 +391,9 @@ export default function CallHistoryTable({
                     </span>
                   </div>
                 )}
+
+                {/* Collapsible Speaker Transcript */}
+                <TranscriptAccordion transcript={log.aiSummary.transcript} />
               </div>
             )}
           </div>

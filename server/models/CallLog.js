@@ -55,6 +55,18 @@ const callLogSchema = new mongoose.Schema(
         enum: ['Positive', 'Neutral', 'Negative', ''],
         default: '',
       },
+      sentimentReason: { type: String, default: '' },
+      customerIntent: { type: String, default: '' },
+      audioQuality: {
+        type: String,
+        enum: ['Clear', 'Partial / Noisy', 'Mostly Silent / Too Short', ''],
+        default: '',
+      },
+      keyPoints: {
+        type: [String],
+        default: [],
+      },
+      transcript: { type: String, default: '' },
       actionItem: { type: String, default: '' },
       generatedAt: { type: Date, default: null },
     },

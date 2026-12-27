@@ -21,6 +21,13 @@ const USERS = [
     agentCode: "MGR-001",
     role: "admin",
   },
+  {
+    name: "Suryansh",
+    email: "surya@vibhanu.com",
+    password: envPass("Surya_Pass"),
+    agentCode: "AGT-102",
+    role: "agent"
+  }
 ];
 
 const LEADS = [

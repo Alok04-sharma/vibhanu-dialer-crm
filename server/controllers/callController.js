@@ -161,7 +161,9 @@ const getCallLogs = async (req, res) => {
 
 const generateAISummary = async (req, res) => {
   try {
-    const callLog = await CallLog.findById(req.params.id);
+    const callLog = await CallLog.findById(req.params.id)
+      .populate('agent', 'name email agentCode')
+      .populate('lead', 'name company notes status');
 
     if (!callLog) {
       return res.status(404).json({ message: 'Call log not found' });
@@ -174,7 +176,20 @@ const generateAISummary = async (req, res) => {
     const fileName = path.basename(callLog.recordingUrl);
     const filePath = path.join(__dirname, '../uploads', fileName);
 
-    const aiResult = await generateCallSummaryFromAudio(filePath, callLog.recordingMimeType);
+    const aiResult = await generateCallSummaryFromAudio(
+      filePath,
+      callLog.recordingMimeType,
+      {
+        agentName: callLog.agent?.name || 'CRM Agent',
+        leadName: callLog.leadName || callLog.lead?.name || 'Customer',
+        company: callLog.lead?.company || '',
+        leadNotes: callLog.lead?.notes || '',
+        phoneNumber: callLog.phoneNumber,
+        duration: callLog.duration || 0,
+        direction: callLog.direction || 'outbound',
+      }
+    );
+
     callLog.aiSummary = aiResult;
     await callLog.save();
 
