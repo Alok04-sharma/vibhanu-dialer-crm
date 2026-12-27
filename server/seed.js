@@ -4,10 +4,60 @@ const connectDB = require("./config/db");
 const User = require("./models/User");
 const Lead = require("./models/Lead");
 
-const DEMO_PASSWORD = process.env.DEMO_PASSWORD || "VibhAnu#2026!";
+const envPass = (key) => (process.env[key] || process.env.DEMO_PASSWORD || "").trim();
+
+const USERS = [
+  {
+    name: "Alok Sharma",
+    email: "alok@vibhanu.com",
+    password: envPass("ALOK_PASSWORD"),
+    agentCode: "AGT-101",
+    role: "agent",
+  },
+  {
+    name: "Team Manager",
+    email: "manager@vibhanu.com",
+    password: envPass("MANAGER_PASSWORD"),
+    agentCode: "MGR-001",
+    role: "admin",
+  },
+];
+
+const LEADS = [
+  {
+    name: "Rohan Malhotra",
+    phone: "9876543210",
+    company: "Apex Realty Gurugram",
+    status: "New",
+    notes: "Inquired about commercial office lease in Udyog Vihar.",
+  },
+  {
+    name: "Neha Verma",
+    phone: "9876543211",
+    company: "CloudScale Solutions",
+    status: "Follow-Up",
+    notes: "Requested pricing breakdown and demo call.",
+  },
+  {
+    name: "Amit Khanna",
+    phone: "9876543212",
+    company: "DLF Prime Estates",
+    status: "Interested",
+    notes: "Looking for automated CRM + call tracking for 15 agents.",
+  },
+  {
+    name: "Priya Nair",
+    phone: "9876543213",
+    company: "Zenith Interiors",
+    status: "New",
+    notes: "Inbound web form submission.",
+  },
+];
 
 const upsertUser = async ({ name, email, password, agentCode, role }) => {
-  const existing = await User.findOne({ email: email.toLowerCase().trim() });
+  const cleanEmail = email.toLowerCase().trim();
+  const existing = await User.findOne({ email: cleanEmail });
+
   if (existing) {
     existing.name = name;
     existing.agentCode = agentCode;
@@ -17,80 +67,42 @@ const upsertUser = async ({ name, email, password, agentCode, role }) => {
     return existing;
   }
 
-  return User.create({ name, email, password, agentCode, role });
+  return User.create({ name, email: cleanEmail, password, agentCode, role });
 };
 
 const seedData = async () => {
+  for (const data of USERS) {
+    if (!data.password || data.password.length < 6) {
+      console.error(`Missing or short password for ${data.email}. Check server/.env`);
+      process.exit(1);
+    }
+  }
+
   try {
     await connectDB();
 
-    const agent = await upsertUser({
-      name: "Alok Sharma",
-      email: "alok@vibhanu.com",
-      password: DEMO_PASSWORD,
-      agentCode: "AGT-101",
-      role: "agent",
-    });
+    let defaultAgentId;
+    for (const data of USERS) {
+      const user = await upsertUser(data);
+      if (!defaultAgentId && user.role === "agent") {
+        defaultAgentId = user._id;
+      }
+    }
 
-    await upsertUser({
-      name: "Team Manager",
-      email: "manager@vibhanu.com",
-      password: DEMO_PASSWORD,
-      agentCode: "MGR-001",
-      role: "admin",
-    });
-
-    const sampleLeads = [
-      {
-        name: "Rohan Malhotra",
-        phone: "9876543210",
-        company: "Apex Realty Gurugram",
-        status: "New",
-        notes: "Inquired about commercial office lease in Udyog Vihar.",
-        assignedTo: agent._id,
-      },
-      {
-        name: "Neha Verma",
-        phone: "9876543211",
-        company: "CloudScale Solutions",
-        status: "Follow-Up",
-        notes: "Requested pricing breakdown and demo call.",
-        assignedTo: agent._id,
-      },
-      {
-        name: "Amit Khanna",
-        phone: "9876543212",
-        company: "DLF Prime Estates",
-        status: "Interested",
-        notes: "Looking for automated CRM + call tracking for 15 agents.",
-        assignedTo: agent._id,
-      },
-      {
-        name: "Priya Nair",
-        phone: "9876543213",
-        company: "Zenith Interiors",
-        status: "New",
-        notes: "Inbound web form submission.",
-        assignedTo: agent._id,
-      },
-    ];
-
-    for (const lead of sampleLeads) {
+    for (const lead of LEADS) {
       await Lead.updateOne(
         { phone: lead.phone },
-        { $setOnInsert: lead },
+        { $setOnInsert: { ...lead, assignedTo: defaultAgentId } },
         { upsert: true }
       );
     }
 
-    console.log("Safe seed complete! Existing leads and call logs were preserved.");
-    console.log(`Agent Login   -> alok@vibhanu.com / ${DEMO_PASSWORD}`);
-    console.log(`Manager Login -> manager@vibhanu.com / ${DEMO_PASSWORD}`);
-    await mongoose.connection.close();
-    process.exit(0);
+    console.log("Seed complete.");
   } catch (error) {
     console.error("Seed Error:", error.message);
-    process.exit(1);
+    process.exitCode = 1;
+  } finally {
+    await mongoose.connection.close();
   }
 };
 
