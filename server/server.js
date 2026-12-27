@@ -16,18 +16,44 @@ connectDB();
 const app = express();
 const server = http.createServer(app);
 
-const allowedOrigins = (process.env.CLIENT_URL || 'http://localhost:5173','https://vibhanu-dialer-crm.vercel.app')
-  .split(',')
-  .map((origin) => origin.trim())
+const exactAllowedOrigins = [
+  'http://localhost:5173',
+  'http://localhost:5174',
+  'http://127.0.0.1:5173',
+  'http://127.0.0.1:5174',
+  'https://vibhanu-dialer-crm.vercel.app',
+  ...(process.env.CLIENT_URL || '').split(','),
+]
+  .map((url) => url.trim().replace(/\/+$/, ''))
   .filter(Boolean);
 
+const isLocalDevOrigin = (origin) =>
+  /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
+
+const isVercelPreviewOrigin = (origin) =>
+  /^https:\/\/vibhanu-dialer-[a-z0-9-]+\.vercel\.app$/i.test(origin);
+
+const isOriginAllowed = (origin) => {
+  if (!origin) return true;
+  const cleanOrigin = origin.trim().replace(/\/+$/, '');
+  return (
+    exactAllowedOrigins.includes(cleanOrigin) ||
+    isLocalDevOrigin(cleanOrigin) ||
+    isVercelPreviewOrigin(cleanOrigin)
+  );
+};
+
+const corsOriginCheck = (origin, callback) => {
+  if (isOriginAllowed(origin)) {
+    return callback(null, true);
+  }
+  const err = new Error(`Not allowed by CORS: ${origin}`);
+  err.status = 403;
+  return callback(err);
+};
+
 const corsOptions = {
-  origin: (origin, callback) => {
-    if (!origin || allowedOrigins.includes(origin) || allowedOrigins.includes('*')) {
-      return callback(null, true);
-    }
-    return callback(new Error('Not allowed by CORS'));
-  },
+  origin: corsOriginCheck,
   credentials: true,
 };
 
@@ -47,12 +73,14 @@ app.use('/api/calls', callRoutes);
 
 app.use((err, req, res, next) => {
   console.error('Server Error:', err.message);
-  res.status(err.status || 500).json({ message: err.message || 'Internal Server Error' });
+  res
+    .status(err.status || 500)
+    .json({ message: err.message || 'Internal Server Error' });
 });
 
 const io = new Server(server, {
   cors: {
-    origin: allowedOrigins,
+    origin: corsOriginCheck,
     methods: ['GET', 'POST'],
     credentials: true,
   },

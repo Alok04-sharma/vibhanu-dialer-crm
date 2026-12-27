@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { PhoneCall, Lock, Mail, ArrowRight } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -11,6 +11,16 @@ export default function Login() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [slowNotice, setSlowNotice] = useState(false);
+
+  useEffect(() => {
+    if (!submitting) {
+      setSlowNotice(false);
+      return;
+    }
+    const timer = setTimeout(() => setSlowNotice(true), 3500);
+    return () => clearTimeout(timer);
+  }, [submitting]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -20,7 +30,16 @@ export default function Login() {
       toast.success('CRM & Dialer session active');
       navigate('/');
     } catch (error) {
-      toast.error(error.response?.data?.message || 'Invalid credentials');
+      const serverMessage = error.response?.data?.message;
+      if (serverMessage) {
+        toast.error(serverMessage);
+      } else if (error.code === 'ERR_NETWORK' || !error.response) {
+        toast.error(
+          'Cannot reach server (CORS blocked, offline, or still waking up). Check backend terminal.'
+        );
+      } else {
+        toast.error('Login failed. Please try again.');
+      }
     } finally {
       setSubmitting(false);
     }
@@ -90,6 +109,12 @@ export default function Login() {
             {submitting ? 'Connecting Dialer...' : 'Sign In to CRM & Dialer'}
             <ArrowRight className="w-4 h-4" />
           </button>
+
+          {slowNotice && (
+            <p className="text-center text-xs text-[#7c5c46] pt-1">
+              Waking up server (free-tier hosting can take ~30–60 seconds on first load)...
+            </p>
+          )}
         </form>
       </div>
     </div>

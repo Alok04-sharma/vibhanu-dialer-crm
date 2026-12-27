@@ -4,31 +4,43 @@ const connectDB = require("./config/db");
 const User = require("./models/User");
 const Lead = require("./models/Lead");
 
+const DEMO_PASSWORD = process.env.DEMO_PASSWORD || "VibhAnu#2026!";
+
+const upsertUser = async ({ name, email, password, agentCode, role }) => {
+  const existing = await User.findOne({ email: email.toLowerCase().trim() });
+  if (existing) {
+    existing.name = name;
+    existing.agentCode = agentCode;
+    existing.role = role;
+    existing.password = password;
+    await existing.save();
+    return existing;
+  }
+
+  return User.create({ name, email, password, agentCode, role });
+};
+
 const seedData = async () => {
   try {
     await connectDB();
 
-    await User.deleteMany({});
-    await Lead.deleteMany({});
+    const agent = await upsertUser({
+      name: "Alok Sharma",
+      email: "alok@vibhanu.com",
+      password: DEMO_PASSWORD,
+      agentCode: "AGT-101",
+      role: "agent",
+    });
 
-    const [agent] = await User.create([
-      {
-        name: "Alok Sharma",
-        email: "alok@vibhanu.com",
-        password: "password123",
-        agentCode: "AGT-101",
-        role: "agent",
-      },
-      {
-        name: "Team Manager",
-        email: "manager@vibhanu.com",
-        password: "password123",
-        agentCode: "MGR-001",
-        role: "admin",
-      },
-    ]);
+    await upsertUser({
+      name: "Team Manager",
+      email: "manager@vibhanu.com",
+      password: DEMO_PASSWORD,
+      agentCode: "MGR-001",
+      role: "admin",
+    });
 
-    await Lead.create([
+    const sampleLeads = [
       {
         name: "Rohan Malhotra",
         phone: "9876543210",
@@ -61,11 +73,19 @@ const seedData = async () => {
         notes: "Inbound web form submission.",
         assignedTo: agent._id,
       },
-    ]);
+    ];
 
-    console.log("Seed complete!");
-    console.log("Agent Login   -> alok@vibhanu.com / password123");
-    console.log("Manager Login -> manager@vibhanu.com / password123");
+    for (const lead of sampleLeads) {
+      await Lead.updateOne(
+        { phone: lead.phone },
+        { $setOnInsert: lead },
+        { upsert: true }
+      );
+    }
+
+    console.log("Safe seed complete! Existing leads and call logs were preserved.");
+    console.log(`Agent Login   -> alok@vibhanu.com / ${DEMO_PASSWORD}`);
+    console.log(`Manager Login -> manager@vibhanu.com / ${DEMO_PASSWORD}`);
     await mongoose.connection.close();
     process.exit(0);
   } catch (error) {
