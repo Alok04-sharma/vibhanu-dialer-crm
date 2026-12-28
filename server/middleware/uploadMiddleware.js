@@ -1,45 +1,48 @@
-const fs = require('fs');
 const path = require('path');
 const multer = require('multer');
 
-const uploadDir = path.join(__dirname, '../uploads');
-if (!fs.existsSync(uploadDir)) {
-  fs.mkdirSync(uploadDir, { recursive: true });
-}
+const ALLOWED_MIMES = [
+  'audio/webm',
+  'audio/ogg',
+  'audio/mp4',
+  'audio/x-m4a',
+  'audio/m4a',
+  'audio/aac',
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/wav',
+  'audio/x-wav',
+  'audio/wave',
+  'video/webm',
+  'video/mp4',
+];
 
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    cb(null, uploadDir);
-  },
-  filename: (req, file, cb) => {
-    const ext = path.extname(file.originalname) || '.webm';
-    const uniqueName = `call-${Date.now()}-${Math.round(Math.random() * 1e6)}${ext}`;
-    cb(null, uniqueName);
-  },
-});
+const ALLOWED_EXTENSIONS = ['.webm', '.ogg', '.mp4', '.m4a', '.aac', '.mp3', '.wav'];
 
 const fileFilter = (req, file, cb) => {
-  const allowedMimes = [
-    'audio/webm',
-    'audio/ogg',
-    'audio/mp4',
-    'audio/mpeg',
-    'audio/wav',
-    'video/webm',
-  ];
+  const baseMime = (file.mimetype || '').split(';')[0].trim().toLowerCase();
+  const ext = path.extname(file.originalname || '').toLowerCase();
 
-  const baseMime = (file.mimetype || '').split(';')[0].trim();
-  if (allowedMimes.includes(baseMime)) {
-    cb(null, true);
-  } else {
-    cb(new Error(`Unsupported audio format: ${file.mimetype}`), false);
+  if (ALLOWED_MIMES.includes(baseMime)) {
+    return cb(null, true);
   }
+
+  if (
+    (!baseMime || baseMime === 'application/octet-stream') &&
+    ALLOWED_EXTENSIONS.includes(ext)
+  ) {
+    return cb(null, true);
+  }
+
+  return cb(new Error(`Unsupported audio format: ${file.mimetype}`), false);
 };
 
+// Store in memory (max 15 MB) so the audio persists inside MongoDB Atlas
+// even on ephemeral hosts like Render free tier and works across local + live.
 const uploadRecording = multer({
-  storage,
+  storage: multer.memoryStorage(),
   fileFilter,
-  limits: { fileSize: 25 * 1024 * 1024 },
+  limits: { fileSize: 15 * 1024 * 1024 },
 });
 
 module.exports = { uploadRecording };

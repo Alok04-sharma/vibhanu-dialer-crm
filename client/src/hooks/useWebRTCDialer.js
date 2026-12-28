@@ -14,15 +14,29 @@ const getSupportedMimeType = () => {
   const candidates = [
     'audio/webm;codecs=opus',
     'audio/webm',
-    'audio/ogg;codecs=opus',
+    'audio/mp4;codecs=mp4a.40.2',
     'audio/mp4',
+    'audio/ogg;codecs=opus',
+    'audio/ogg',
   ];
-  return candidates.find((type) => MediaRecorder.isTypeSupported(type)) || '';
+  return (
+    candidates.find((type) => {
+      try {
+        return MediaRecorder.isTypeSupported(type);
+      } catch {
+        return false;
+      }
+    }) || ''
+  );
 };
 
-const getExtensionForMime = (mime) => {
-  if (mime.includes('mp4')) return '.mp4';
-  if (mime.includes('ogg')) return '.ogg';
+const getExtensionForMime = (mime = '') => {
+  const lower = String(mime).toLowerCase();
+  if (lower.includes('mp4')) return '.mp4';
+  if (lower.includes('ogg')) return '.ogg';
+  if (lower.includes('wav')) return '.wav';
+  if (lower.includes('mpeg') || lower.includes('mp3')) return '.mp3';
+  if (lower.includes('aac')) return '.aac';
   return '.webm';
 };
 
@@ -43,13 +57,14 @@ export const useWebRTCDialer = ({ token, user, onCallSaved }) => {
   const hasTurnRef = useRef(false);
   const localStreamRef = useRef(null);
   const remoteAudioRef = useRef(null);
-  const remoteMixedRef = useRef(false);
+  const mixedRemoteTrackIdsRef = useRef(new Set());
   const peerSocketIdRef = useRef(null);
   const pendingLocalIceRef = useRef([]);
   const pendingRemoteIceRef = useRef([]);
 
   const audioCtxRef = useRef(null);
   const mixDestRef = useRef(null);
+  const silentGainRef = useRef(null);
   const mediaRecorderRef = useRef(null);
   const recordedChunksRef = useRef([]);
   const recordingMimeRef = useRef('audio/webm');
@@ -151,13 +166,22 @@ export const useWebRTCDialer = ({ token, user, onCallSaved }) => {
       remoteAudioRef.current.srcObject = null;
     }
 
+    if (silentGainRef.current) {
+      try {
+        silentGainRef.current.disconnect();
+      } catch {
+        // Ignore
+      }
+      silentGainRef.current = null;
+    }
+
     if (audioCtxRef.current) {
       audioCtxRef.current.close().catch(() => {});
       audioCtxRef.current = null;
       mixDestRef.current = null;
     }
 
-    remoteMixedRef.current = false;
+    mixedRemoteTrackIdsRef.current = new Set();
     peerSocketIdRef.current = null;
     pendingLocalIceRef.current = [];
     pendingRemoteIceRef.current = [];
@@ -171,26 +195,49 @@ export const useWebRTCDialer = ({ token, user, onCallSaved }) => {
     return new Promise((resolve) => {
       const recorder = mediaRecorderRef.current;
       if (!recorder || recorder.state === 'inactive') {
+        mediaRecorderRef.current = null;
+        recordedChunksRef.current = [];
         resolve(null);
         return;
       }
 
-      recorder.onstop = () => {
-        const mime = recordingMimeRef.current || 'audio/webm';
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeoutId);
+
+        const actualMime =
+          recorder.mimeType ||
+          recordedChunksRef.current[0]?.type ||
+          recordingMimeRef.current ||
+          'audio/webm';
+        recordingMimeRef.current = actualMime;
+
         const blob =
           recordedChunksRef.current.length > 0
-            ? new Blob(recordedChunksRef.current, { type: mime })
+            ? new Blob(recordedChunksRef.current, { type: actualMime })
             : null;
         recordedChunksRef.current = [];
         mediaRecorderRef.current = null;
         resolve(blob);
       };
 
+      const timeoutId = setTimeout(finish, 1500);
+      recorder.onstop = finish;
+      recorder.onerror = finish;
+
       try {
+        if (recorder.state === 'recording') {
+          try {
+            recorder.requestData();
+          } catch {
+            // Optional flush
+          }
+        }
         recorder.stop();
       } catch {
-        mediaRecorderRef.current = null;
-        resolve(null);
+        finish();
       }
     });
   };
@@ -203,18 +250,23 @@ export const useWebRTCDialer = ({ token, user, onCallSaved }) => {
         audioCtxRef.current.resume().catch(() => {});
       }
 
-      const mimeType = getSupportedMimeType();
-      recordingMimeRef.current = mimeType || 'audio/webm';
+      const preferredMime = getSupportedMimeType();
       recordedChunksRef.current = [];
 
-      const recorder = mimeType
-        ? new MediaRecorder(mixDestRef.current.stream, { mimeType })
+      const recorder = preferredMime
+        ? new MediaRecorder(mixDestRef.current.stream, { mimeType: preferredMime })
         : new MediaRecorder(mixDestRef.current.stream);
+
+      recordingMimeRef.current = recorder.mimeType || preferredMime || 'audio/webm';
 
       recorder.ondataavailable = (event) => {
         if (event.data && event.data.size > 0) {
           recordedChunksRef.current.push(event.data);
         }
+      };
+
+      recorder.onerror = (err) => {
+        console.error('MediaRecorder error:', err);
       };
 
       recorder.start(250);
@@ -241,6 +293,7 @@ export const useWebRTCDialer = ({ token, user, onCallSaved }) => {
 
       const wasConnected = callStateRef.current === 'connected';
       const audioBlob = await stopRecorderAndGetBlob();
+      const recordedMime = recordingMimeRef.current || 'audio/webm';
       cleanupMediaResources();
 
       if (callMeta && (wasConnected || status === 'rejected' || status === 'missed')) {
@@ -253,8 +306,9 @@ export const useWebRTCDialer = ({ token, user, onCallSaved }) => {
           formData.append('status', status);
           formData.append('direction', 'outbound');
 
-          if (audioBlob && audioBlob.size > 0) {
-            const ext = getExtensionForMime(recordingMimeRef.current);
+          const hasAudio = Boolean(audioBlob && audioBlob.size > 0);
+          if (hasAudio) {
+            const ext = getExtensionForMime(recordedMime);
             formData.append(
               'recording',
               audioBlob,
@@ -262,16 +316,19 @@ export const useWebRTCDialer = ({ token, user, onCallSaved }) => {
             );
           }
 
-          const { data } = await api.post('/calls', formData, {
-            headers: { 'Content-Type': 'multipart/form-data' },
-          });
+          // Let Axios/browser set Content-Type with the exact multipart boundary
+          const { data } = await api.post('/calls', formData);
 
           if (onCallSavedRef.current) {
             onCallSavedRef.current(data);
           }
 
           if (status === 'completed') {
-            toast.success('Call recording saved automatically in CRM');
+            if (hasAudio) {
+              toast.success('Call recording saved automatically in CRM');
+            } else {
+              toast.error('Call saved, but no audio bytes were captured. Check mic and try again.');
+            }
           }
         } catch (error) {
           toast.error(
@@ -345,6 +402,10 @@ export const useWebRTCDialer = ({ token, user, onCallSaved }) => {
         while (pendingRemoteIceRef.current.length > 0) {
           const candidate = pendingRemoteIceRef.current.shift();
           await pc.addIceCandidate(new RTCIceCandidate(candidate));
+        }
+
+        if (audioCtxRef.current?.state === 'suspended') {
+          audioCtxRef.current.resume().catch(() => {});
         }
 
         setSyncedCallState('connected');
@@ -434,7 +495,7 @@ export const useWebRTCDialer = ({ token, user, onCallSaved }) => {
 
     try {
       finalizingRef.current = false;
-      remoteMixedRef.current = false;
+      mixedRemoteTrackIdsRef.current = new Set();
       setAudioBlocked(false);
       setMediaState('connecting');
       setSyncedCallState('dialing');
@@ -446,8 +507,13 @@ export const useWebRTCDialer = ({ token, user, onCallSaved }) => {
       const audioCtx = new AudioCtx();
       audioCtx.resume().catch(() => {});
       const mixDest = audioCtx.createMediaStreamDestination();
+      const silentGain = audioCtx.createGain();
+      silentGain.gain.value = 0;
+      silentGain.connect(audioCtx.destination);
+
       audioCtxRef.current = audioCtx;
       mixDestRef.current = mixDest;
+      silentGainRef.current = silentGain;
 
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -502,13 +568,17 @@ export const useWebRTCDialer = ({ token, user, onCallSaved }) => {
       };
 
       pc.ontrack = (event) => {
+        if (event.track.kind !== 'audio') return;
+
         const remoteStream =
           event.streams && event.streams[0]
             ? event.streams[0]
             : new MediaStream([event.track]);
 
         if (remoteAudioRef.current) {
-          remoteAudioRef.current.srcObject = remoteStream;
+          if (remoteAudioRef.current.srcObject !== remoteStream) {
+            remoteAudioRef.current.srcObject = remoteStream;
+          }
           remoteAudioRef.current.muted = false;
           remoteAudioRef.current.volume = 1;
           remoteAudioRef.current
@@ -517,14 +587,24 @@ export const useWebRTCDialer = ({ token, user, onCallSaved }) => {
             .catch(() => setAudioBlocked(true));
         }
 
-        if (audioCtxRef.current && mixDestRef.current && !remoteMixedRef.current) {
+        if (
+          audioCtxRef.current &&
+          mixDestRef.current &&
+          !mixedRemoteTrackIdsRef.current.has(event.track.id)
+        ) {
           try {
             if (audioCtxRef.current.state === 'suspended') {
               audioCtxRef.current.resume().catch(() => {});
             }
-            const remoteSource = audioCtxRef.current.createMediaStreamSource(remoteStream);
+            const audioOnlyStream = new MediaStream([event.track]);
+            const remoteSource =
+              audioCtxRef.current.createMediaStreamSource(audioOnlyStream);
             remoteSource.connect(mixDestRef.current);
-            remoteMixedRef.current = true;
+            // Keep WebRTC remote audio actively pulled in Chromium without causing echo
+            if (silentGainRef.current) {
+              remoteSource.connect(silentGainRef.current);
+            }
+            mixedRemoteTrackIdsRef.current.add(event.track.id);
           } catch (err) {
             console.error('Remote audio mixing error:', err);
           }

@@ -57,8 +57,19 @@ const normalizeTranscript = (value) => {
   return '';
 };
 
-const generateCallSummaryFromAudio = async (
-  filePath,
+const normalizeMime = (mimeType = 'audio/webm') => {
+  const base = String(mimeType || 'audio/webm').split(';')[0].trim().toLowerCase();
+  if (base === 'video/webm') return 'audio/webm';
+  if (base === 'video/mp4' || base === 'audio/x-m4a' || base === 'audio/m4a') {
+    return 'audio/mp4';
+  }
+  if (base === 'audio/x-wav' || base === 'audio/wave') return 'audio/wav';
+  if (base === 'audio/mp3') return 'audio/mpeg';
+  return base || 'audio/webm';
+};
+
+const generateCallSummaryFromBuffer = async (
+  audioBuffer,
   mimeType = 'audio/webm',
   callContext = {}
 ) => {
@@ -66,11 +77,6 @@ const generateCallSummaryFromAudio = async (
     throw new Error('GEMINI_API_KEY is missing in server/.env');
   }
 
-  if (!fs.existsSync(filePath)) {
-    throw new Error('Recording file not found on server');
-  }
-
-  const audioBuffer = fs.readFileSync(filePath);
   if (!audioBuffer || audioBuffer.length === 0) {
     throw new Error('Recording file is empty');
   }
@@ -91,11 +97,7 @@ const generateCallSummaryFromAudio = async (
     };
   }
 
-  let cleanMime = (mimeType || 'audio/webm').split(';')[0].trim();
-  if (cleanMime === 'video/webm') {
-    cleanMime = 'audio/webm';
-  }
-
+  const cleanMime = normalizeMime(mimeType);
   const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
   const modelName = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
 
@@ -202,4 +204,20 @@ Return ONLY a valid JSON object with these exact keys:
   };
 };
 
-module.exports = { generateCallSummaryFromAudio };
+const generateCallSummaryFromAudio = async (
+  filePath,
+  mimeType = 'audio/webm',
+  callContext = {}
+) => {
+  if (!fs.existsSync(filePath)) {
+    throw new Error('Recording file not found on server');
+  }
+
+  const audioBuffer = fs.readFileSync(filePath);
+  return generateCallSummaryFromBuffer(audioBuffer, mimeType, callContext);
+};
+
+module.exports = {
+  generateCallSummaryFromAudio,
+  generateCallSummaryFromBuffer,
+};

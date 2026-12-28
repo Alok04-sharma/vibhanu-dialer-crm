@@ -61,7 +61,19 @@ app.use(cors(corsOptions));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+app.use(
+  '/uploads',
+  express.static(path.join(__dirname, 'uploads'), {
+    setHeaders: (res) => {
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      res.setHeader(
+        'Access-Control-Expose-Headers',
+        'Content-Range, Accept-Ranges, Content-Length'
+      );
+    },
+  })
+);
 
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', service: 'vibhanu-dialer-crm' });
@@ -73,6 +85,11 @@ app.use('/api/calls', callRoutes);
 
 app.use((err, req, res, next) => {
   console.error('Server Error:', err.message);
+  if (err.code === 'LIMIT_FILE_SIZE') {
+    return res.status(413).json({
+      message: 'Recording file exceeds the 15 MB limit.',
+    });
+  }
   res
     .status(err.status || 500)
     .json({ message: err.message || 'Internal Server Error' });

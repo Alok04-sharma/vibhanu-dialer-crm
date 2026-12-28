@@ -37,15 +37,54 @@ const qualityStyles = {
   'Mostly Silent / Too Short': 'bg-red-50 text-red-700 border-red-200',
 };
 
+let activeAudioElement = null;
+
 function SyncAudioPlayer({ src, fallbackDuration }) {
   const audioRef = useRef(null);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [isBuffering, setIsBuffering] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [totalDuration, setTotalDuration] = useState(fallbackDuration || 0);
+  const [errorMsg, setErrorMsg] = useState('');
 
   useEffect(() => {
+    setIsPlaying(false);
+    setIsBuffering(false);
+    setCurrentTime(0);
+    setTotalDuration(fallbackDuration || 0);
+    setErrorMsg('');
+
     const audio = audioRef.current;
     if (!audio) return;
+
+    const diagnoseError = async () => {
+      try {
+        const res = await fetch(src, {
+          method: 'GET',
+          headers: { Range: 'bytes=0-0' },
+        });
+        if (!res.ok) {
+          const contentType = res.headers.get('content-type') || '';
+          if (contentType.includes('application/json')) {
+            const payload = await res.json();
+            if (payload?.message) {
+              setErrorMsg(payload.message);
+              return;
+            }
+          }
+          setErrorMsg(
+            res.status === 404
+              ? 'Recording file not found on server. Make a fresh test call.'
+              : `Could not load recording (HTTP ${res.status}).`
+          );
+          return;
+        }
+      } catch {
+        setErrorMsg('Cannot reach server to load audio.');
+        return;
+      }
+      setErrorMsg('Audio format could not be played in this browser. Try Download.');
+    };
 
     const onLoaded = () => {
       if (Number.isFinite(audio.duration) && audio.duration > 0) {
@@ -53,33 +92,104 @@ function SyncAudioPlayer({ src, fallbackDuration }) {
       }
     };
     const onTimeUpdate = () => setCurrentTime(audio.currentTime);
+    const onPlay = () => {
+      if (activeAudioElement && activeAudioElement !== audio) {
+        activeAudioElement.pause();
+      }
+      activeAudioElement = audio;
+      setIsPlaying(true);
+      setIsBuffering(false);
+      setErrorMsg('');
+    };
+    const onPause = () => {
+      setIsPlaying(false);
+      setIsBuffering(false);
+    };
     const onEnded = () => {
       setIsPlaying(false);
+      setIsBuffering(false);
       setCurrentTime(0);
+      if (activeAudioElement === audio) {
+        activeAudioElement = null;
+      }
+    };
+    const onWaiting = () => setIsBuffering(true);
+    const onCanPlay = () => setIsBuffering(false);
+    const onError = () => {
+      setIsPlaying(false);
+      setIsBuffering(false);
+      diagnoseError();
     };
 
     audio.addEventListener('loadedmetadata', onLoaded);
     audio.addEventListener('durationchange', onLoaded);
     audio.addEventListener('timeupdate', onTimeUpdate);
+    audio.addEventListener('play', onPlay);
+    audio.addEventListener('pause', onPause);
     audio.addEventListener('ended', onEnded);
+    audio.addEventListener('waiting', onWaiting);
+    audio.addEventListener('canplay', onCanPlay);
+    audio.addEventListener('error', onError);
 
     return () => {
       audio.removeEventListener('loadedmetadata', onLoaded);
       audio.removeEventListener('durationchange', onLoaded);
       audio.removeEventListener('timeupdate', onTimeUpdate);
+      audio.removeEventListener('play', onPlay);
+      audio.removeEventListener('pause', onPause);
       audio.removeEventListener('ended', onEnded);
+      audio.removeEventListener('waiting', onWaiting);
+      audio.removeEventListener('canplay', onCanPlay);
+      audio.removeEventListener('error', onError);
+      if (activeAudioElement === audio) {
+        activeAudioElement = null;
+      }
     };
-  }, []);
+  }, [src, fallbackDuration]);
 
-  const togglePlay = () => {
+  const togglePlay = async () => {
     const audio = audioRef.current;
     if (!audio) return;
+
     if (isPlaying) {
       audio.pause();
+      return;
+    }
+
+    setErrorMsg('');
+    setIsBuffering(true);
+    audio.muted = false;
+    audio.volume = 1;
+
+    try {
+      if (audio.error) {
+        audio.load();
+      }
+      await audio.play();
+    } catch (err) {
       setIsPlaying(false);
-    } else {
-      audio.play().catch(() => {});
-      setIsPlaying(true);
+      setIsBuffering(false);
+      if (err?.name === 'NotSupportedError') {
+        try {
+          const res = await fetch(src, {
+            method: 'GET',
+            headers: { Range: 'bytes=0-0' },
+          });
+          if (!res.ok) {
+            const payload = await res.json().catch(() => null);
+            setErrorMsg(
+              payload?.message ||
+                'Recording file not found on server. Make a fresh test call.'
+            );
+            return;
+          }
+        } catch {
+          // Fall through to generic message
+        }
+        setErrorMsg('Audio format not supported by this browser. Try Download.');
+      } else {
+        setErrorMsg('Could not play recording. Check server connection or try Download.');
+      }
     }
   };
 
@@ -87,48 +197,68 @@ function SyncAudioPlayer({ src, fallbackDuration }) {
     const audio = audioRef.current;
     if (!audio || !totalDuration) return;
     const val = Number(e.target.value);
-    audio.currentTime = val;
-    setCurrentTime(val);
+    try {
+      audio.currentTime = val;
+      setCurrentTime(val);
+    } catch {
+      // Ignore seek error while metadata is unavailable
+    }
   };
 
   const safeMax = totalDuration > 0 ? totalDuration : 1;
+  const downloadSrc = src.includes('?') ? `${src}&download=1` : `${src}?download=1`;
 
   return (
-    <div className="flex items-center gap-2.5 bg-[#faf7f2] border border-[#ece2d6] rounded-xl px-3 py-2">
-      <audio ref={audioRef} src={src} preload="metadata" />
-      <button
-        type="button"
-        onClick={togglePlay}
-        className="w-8 h-8 rounded-full bg-[#d95d24] hover:bg-[#c24d18] text-white flex items-center justify-center shrink-0 transition cursor-pointer"
-        title={isPlaying ? 'Pause' : 'Play recording'}
-      >
-        {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ml-0.5" />}
-      </button>
+    <div>
+      <div className="flex items-center gap-2.5 bg-[#faf7f2] border border-[#ece2d6] rounded-xl px-3 py-2">
+        <audio ref={audioRef} src={src} preload="metadata" playsInline />
+        <button
+          type="button"
+          onClick={togglePlay}
+          className="w-8 h-8 rounded-full bg-[#d95d24] hover:bg-[#c24d18] text-white flex items-center justify-center shrink-0 transition cursor-pointer"
+          title={isPlaying ? 'Pause' : 'Play recording'}
+        >
+          {isBuffering ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+          ) : isPlaying ? (
+            <Pause className="w-3.5 h-3.5" />
+          ) : (
+            <Play className="w-3.5 h-3.5 ml-0.5" />
+          )}
+        </button>
 
-      <div className="flex-1 min-w-0">
-        <input
-          type="range"
-          min={0}
-          max={safeMax}
-          step={0.1}
-          value={Math.min(currentTime, safeMax)}
-          onChange={handleSeek}
-          className="w-full accent-[#d95d24] h-1.5 cursor-pointer"
-        />
-        <div className="flex justify-between text-[10px] font-mono text-[#7c5c46] mt-0.5">
-          <span>{formatTime(currentTime)}</span>
-          <span>{formatTime(totalDuration)}</span>
+        <div className="flex-1 min-w-0">
+          <input
+            type="range"
+            min={0}
+            max={safeMax}
+            step={0.1}
+            value={Math.min(currentTime, safeMax)}
+            onChange={handleSeek}
+            className="w-full accent-[#d95d24] h-1.5 cursor-pointer"
+          />
+          <div className="flex justify-between text-[10px] font-mono text-[#7c5c46] mt-0.5">
+            <span>{formatTime(currentTime)}</span>
+            <span>{formatTime(totalDuration)}</span>
+          </div>
         </div>
+
+        <a
+          href={downloadSrc}
+          download
+          className="p-1.5 rounded-lg text-[#7c5c46] hover:text-[#261c15] hover:bg-white transition"
+          title="Download recording"
+        >
+          <Download className="w-3.5 h-3.5" />
+        </a>
       </div>
 
-      <a
-        href={src}
-        download
-        className="p-1.5 rounded-lg text-[#7c5c46] hover:text-[#261c15] hover:bg-white transition"
-        title="Download recording"
-      >
-        <Download className="w-3.5 h-3.5" />
-      </a>
+      {errorMsg && (
+        <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-red-700">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
     </div>
   );
 }
@@ -226,13 +356,15 @@ export default function CallHistoryTable({
   return (
     <div className="divide-y divide-[#f0e7dc]">
       {logs.map((log) => {
-        const hasRecording = Boolean(log.recordingUrl);
+        const hasRecording = Boolean(log.recordingUrl || log.recordingId);
         const hasAI = Boolean(log.aiSummary?.summary);
         const keyPoints = Array.isArray(log.aiSummary?.keyPoints)
           ? log.aiSummary.keyPoints.filter(Boolean)
           : [];
         const isGenerating = aiLoadingId === log._id;
-        const audioSrc = hasRecording ? `${API_BASE_URL}${log.recordingUrl}` : '';
+        const audioSrc = hasRecording
+          ? `${API_BASE_URL}/api/calls/${log._id}/recording`
+          : '';
 
         return (
           <div key={log._id} className="p-4 hover:bg-[#fdfbf8] transition">

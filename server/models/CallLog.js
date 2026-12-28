@@ -44,6 +44,15 @@ const callLogSchema = new mongoose.Schema(
       type: String,
       default: '',
     },
+    recordingId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'CallRecording',
+      default: null,
+    },
+    recordingSize: {
+      type: Number,
+      default: 0,
+    },
     recordingMimeType: {
       type: String,
       default: 'audio/webm',
